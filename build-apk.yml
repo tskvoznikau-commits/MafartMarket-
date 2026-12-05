@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    # Рабочий процессор (runner) выбран здесь: виртуальная машина GitHub с Ubuntu. Выбирать ничего не нужно.
+    # Рабочий процессор (runner): виртуальная машина GitHub с Ubuntu. Выбирать ничего не нужно.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -16,28 +16,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Находим папку проекта, даже если в репозитории всё лежит внутри папки MafartMarket
+      - name: Locate project
+        run: |
+          f=$(find . -maxdepth 3 -path "*/${{ matrix.app }}/settings.gradle.kts" -not -path "*/node_modules/*" | head -n1)
+          if [ -z "$f" ]; then echo "::error::Не найден ${{ matrix.app }}/settings.gradle.kts. Загрузите в репозиторий папки android, studio, core."; find . -maxdepth 3 -not -path './.git/*' | head -50; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$f")" >> "$GITHUB_ENV"
+          echo "Проект: $(dirname "$f")"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
+      # Android SDK уже установлен на runner GitHub (ANDROID_HOME), отдельный setup-android не нужен:
+      # он падал на своём sdkmanager. Принимаем лицензии и докачиваем нужные пакеты.
+      - name: Prepare Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)
+          mkdir -p "$ANDROID_HOME/licenses"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          PKGS="platforms;android-34 build-tools;34.0.0"
+          if [ "${{ matrix.app }}" = "android" ]; then PKGS="$PKGS ndk;26.1.10909125 cmake;3.22.1"; fi
+          # установка необязательна: на runner платформа 34 и build-tools уже есть, а недостающее докачает сам Gradle
+          for p in $PKGS; do "$SDKM" "$p" || echo "::warning::sdkmanager не смог поставить $p, продолжаем"; done
+          if [ "${{ matrix.app }}" = "android" ]; then
+            test -f core/mkcore.cpp || test -f "$PROJECT_DIR/../core/mkcore.cpp" || { echo "::error::Нет core/mkcore.cpp рядом с папкой android"; exit 1; }
+          fi
 
-      # NDK и CMake нужны только Market (нативный код mkcore.cpp)
-      - name: Install NDK and CMake
-        if: matrix.app == 'android'
-        run: sdkmanager "ndk;26.1.10909125" "cmake;3.22.1"
-
-      # Gradle Wrapper в проекте нет, поэтому ставим Gradle сами (AGP 8.5.2 требует 8.7+)
+      # Gradle Wrapper в проекте нет, поэтому ставим Gradle сами (плагин Android 8.5.2 требует 8.7+)
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
 
       - name: Build debug APK
-        working-directory: ${{ matrix.app }}
-        run: gradle assembleDebug --no-daemon
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app == 'android' && 'MafartMarket' || 'MafartStudio' }}-apk
-          path: ${{ matrix.app }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
