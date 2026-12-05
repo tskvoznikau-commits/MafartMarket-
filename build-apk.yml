@@ -1,0 +1,43 @@
+name: Build APK
+
+# Запускается при каждом push и вручную (вкладка Actions → Build APK → Run workflow)
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Рабочий процессор (runner) выбран здесь: виртуальная машина GitHub с Ubuntu. Выбирать ничего не нужно.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [android, studio]   # android = Market (с C++), studio = Studio
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      # NDK и CMake нужны только Market (нативный код mkcore.cpp)
+      - name: Install NDK and CMake
+        if: matrix.app == 'android'
+        run: sdkmanager "ndk;26.1.10909125" "cmake;3.22.1"
+
+      # Gradle Wrapper в проекте нет, поэтому ставим Gradle сами (AGP 8.5.2 требует 8.7+)
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build debug APK
+        working-directory: ${{ matrix.app }}
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app == 'android' && 'MafartMarket' || 'MafartStudio' }}-apk
+          path: ${{ matrix.app }}/app/build/outputs/apk/debug/*.apk
